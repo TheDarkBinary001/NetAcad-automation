@@ -4,7 +4,7 @@ import quiz_test as qt
 from playwright.sync_api import sync_playwright
 
 # ---------- what to run ----------
-MODULES = [14,15]                 # "all", or a list/range, e.g. [4] or [4, 5, 6] or range(4, 9)
+MODULES = [15,16,17]                 # "all", or a list/range, e.g. [4] or [4, 5, 6] or range(4, 9)
 SKIP_MODULES = [1,2,3,4]               # modules to leave out, e.g. [1, 2]
 QUIZ_TITLE_KEYWORDS = ("Check Your Understanding", "Quiz", "Exam")
 RETAKE_COMPLETED = False        # True = reset and redo quizzes that already show a result
@@ -18,13 +18,20 @@ HEADER_SETTLE = 0.15
 ITEM_LOAD_TIMEOUT = 2.0
 ITEM_SETTLE = 0.3
 POLL = 0.1
-
+# ---------- step tabs ("Step 1. FIN", "Step 2. ACK", ...) ----------
+CLICK_STEPS = True              # click every "Step N" tab on a page before moving to the next item
+CLICK_STEPS = True              # click every tab on a page before moving to the next item
+STEP_WAIT = 0.5                 # how long to wait for tabs to appear (pages without tabs cost this much)
+STEP_STALE_WAIT = 1.5           # if the tabs equal the previous page's tabs, wait this long for the page to refresh
+STEP_DELAY = 0.5                # pause after each tab click so its content can load
+STEP_WAIT = 0.5                 # how long to wait for tabs to appear on a page (pages without them cost this much)
+STEP_DELAY = 0.5                # pause after each tab click so its content can load
 MODULE_SEL = r"text=/^Module \d+:/"               # "Module 3: Protocols and Models"
 ITEM_SEL = r"text=/^\d+\.\d+\./"                  # headers ("3.2. Protocols") and items ("3.2.4 ...")
 MODULE_RE = re.compile(r"^Module (\d+):")
 ITEM_RE = re.compile(r"^(\d+\.\d+\.\d+)")
 HEADER_RE = re.compile(r"^(\d+\.\d+\.)(?!\d)")
-
+#----------- Other stuff ------------
 _JS_COMMON = r"""
 const isVisible = (el) => {
     const r = el.getBoundingClientRect();
@@ -184,7 +191,155 @@ def wait_for_item(page, key):
         print(f"     [note] title didn't change to {key} within {ITEM_LOAD_TIMEOUT}s — continuing")
     qt.safe_sleep(ITEM_SETTLE)
 
+# ---------- tabbed pages ("Select each tab...", "Click each button...") ----------
 
+
+# Finds the tab row by anchoring on the instruction line ("Select each tab...", "Click each button...").
+# Only the instruction that is really on screen counts, and only a tab row right below it,
+# so pages that are pre-loaded off-screen are ignored. Tabs are tagged with data-bot-tab.
+STEP_JS = r"""(arg) => {
+    const INSTR = /(select|click|tap)\s+(on\s+)?(each|every)\s+(tab|button|step|item)/i;
+    const vw = window.innerWidth, vh = window.innerHeight;
+
+    const roots = [];
+    (function collect(root) {
+        roots.push(root);
+        for (const el of root.querySelectorAll('*')) if (el.shadowRoot) collect(el.shadowRoot);
+    })(document);
+    const all = [];
+    for (const r of roots) for (const el of r.querySelectorAll('*')) all.push(el);
+
+    const textOf = el => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    const parentOf = n => n.parentNode || n.host || null;
+    const inside = (el, hit) => { for (let n = hit; n; n = parentOf(n)) if (n === el) return true; return false; };
+    const deepHit = (x, y) => {
+        let el = document.elementFromPoint(x, y);
+        while (el && el.shadowRoot) {
+            const inner = el.shadowRoot.elementFromPoint(x, y);
+            if (!inner || inner === el) break;
+            el = inner;
+        }
+        return el;
+    };
+    const onTop = el => {
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        if (r.width <= 0 || r.height <= 0 || x < 0 || y < 0 || x > vw || y > vh) return false;
+        const hit = deepHit(x, y);
+        return !!hit && inside(el, hit);
+    };
+
+    // 1. the instruction line that is really visible
+    const instrs = all.filter(el => {
+        const t = textOf(el);
+        if (!INSTR.test(t) || t.length > 200) return false;
+        for (const c of el.children) if (INSTR.test(textOf(c))) return false;
+        return true;
+    }).filter(onTop);
+    if (!instrs.length) return [];
+    instrs.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    const ir = instrs[0].getBoundingClientRect();
+
+    // 2. clickable things in a band just below it
+    const clickable = el => {
+        const role = (el.getAttribute('role') || '').toLowerCase();
+        if (role === 'tab' || role === 'button') return true;
+        if (el.tagName === 'BUTTON' || el.tagName === 'A' || el.tagName === 'LI') return true;
+        return getComputedStyle(el).cursor === 'pointer';
+    };
+    let cands = all.filter(el => {
+        if (!clickable(el)) return false;
+        const r = el.getBoundingClientRect();
+        const t = textOf(el);
+        return t.length > 0 && t.length <= 60 && r.width >= 50 && r.height >= 24 && r.height <= 150
+            && r.top >= ir.bottom - 4 && r.top <= ir.bottom + 170
+            && r.left >= ir.left - 60 && r.right <= vw + 2;
+    });
+    const set = new Set(cands);
+    cands = cands.filter(el => { for (let n = parentOf(el); n; n = parentOf(n)) if (set.has(n)) return false; return true; });
+
+    // 3. the nearest row with 2+ items = the tabs
+    cands.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+    const groups = [];
+    for (const el of cands) {
+        const top = el.getBoundingClientRect().top;
+        const g = groups.find(g => Math.abs(g.top - top) <= 6);
+        if (g) g.els.push(el); else groups.push({top, els: [el]});
+    }
+    const row = groups.find(g => g.els.length >= 2);
+    if (!row) return [];
+    const tabs = row.els
+        .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)
+        .filter(el => { const r = el.getBoundingClientRect(); return (r.top + r.height / 2 > vh) || onTop(el); });
+    if (tabs.length < 2) return [];
+    return tabs.map((el, i) => { el.setAttribute('data-bot-tab', arg.scan + ':' + i); return {i, text: textOf(el).slice(0, 40)}; });
+}"""
+
+_scan_counter = [0]
+_last_tab_sig = [None]
+
+
+def scan_tabs(page):
+    """([(text, locator), ...], frame) for the tab row that is really on screen, else ([], None)."""
+    _scan_counter[0] += 1
+    scan = f"s{_scan_counter[0]}"
+    for frame in page.frames:
+        try:
+            found = frame.evaluate(STEP_JS, {"scan": scan})
+        except Exception:
+            continue
+        if found and len(found) >= 2:
+            tabs = [(f["text"], frame.locator(f'[data-bot-tab="{scan}:{f["i"]}"]').first) for f in found]
+            return tabs, frame
+    return [], None
+
+
+def scan_or_none(page):
+    tabs, frame = scan_tabs(page)
+    return (tabs, frame) if tabs else None
+
+
+def click_step_tabs(page):
+    """Click every tab in the tab row, left to right. Returns how many were clicked."""
+    res = qt.wait_until(lambda: scan_or_none(page), timeout=STEP_WAIT, interval=0.15)
+    if not res:
+        _last_tab_sig[0] = None
+        return 0
+    tabs, frame = res
+    sig = tuple(t for t, _ in tabs)
+
+    # Same tabs as the previous page right after navigating = probably the old page still on screen
+    if sig == _last_tab_sig[0]:
+        def changed():
+            r = scan_or_none(page)
+            return r if r and tuple(t for t, _ in r[0]) != sig else None
+        newer = qt.wait_until(changed, timeout=STEP_STALE_WAIT, interval=0.2)
+        if newer:
+            tabs, frame = newer
+            sig = tuple(t for t, _ in tabs)
+    _last_tab_sig[0] = sig
+
+    print(f"     [Tabs] {len(tabs)} tab(s): " + " | ".join(sig))
+    clicked = 0
+    for i in range(len(tabs)):
+        qt.check_abort()
+        text, loc = tabs[i]
+        try:
+            if loc.count() == 0:                       # page re-rendered: look again, take the same position
+                fresh = scan_or_none(page)
+                if not fresh or i >= len(fresh[0]):
+                    print(f"     [Tabs] tab {i + 1} disappeared — skipping")
+                    continue
+                text, loc = fresh[0][i]
+            if qt.real_click(page, loc, f"Tab {i + 1}/{len(tabs)}: {text}"):
+                clicked += 1
+                qt.safe_sleep(STEP_DELAY)
+        except KeyboardInterrupt:
+            raise
+        except Exception as e:
+            print(f"     [Tabs] click failed on '{text}': {str(e)[:80]}")
+    print(f"     [Tabs] Clicked {clicked}/{len(tabs)}")
+    return clicked
 # ---------- quiz hand-off ----------
 def wait_for_quiz_frame(page, timeout=10):
     def probe():
@@ -322,7 +477,16 @@ def run_module(page, n, stats):
             wait_for_item(page, key)
             print(f"  -> {title}  ({time.time() - t_item:.1f}s)")
 
-            if any(k in title for k in QUIZ_TITLE_KEYWORDS):
+            is_quiz = any(k in title for k in QUIZ_TITLE_KEYWORDS)
+            if CLICK_STEPS and not is_quiz:
+                try:
+                    click_step_tabs(page)
+                except KeyboardInterrupt:
+                    raise
+                except Exception as e:
+                    print(f"     [Steps] Error: {str(e)[:100]} — continuing")
+
+            if is_quiz:
                 try:
                     stats[solve_quiz(page, title)] += 1
                 except KeyboardInterrupt:
