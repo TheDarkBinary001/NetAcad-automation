@@ -601,6 +601,15 @@ def tick_confirm(page, frame, confirm):
             return True
     return False
 
+def result_visible(frame):
+    """True once the result page is showing (score text or a Reset button)."""
+    try:
+        body = frame.inner_text("body").lower()
+    except Exception:
+        body = ""
+    if "passed the exam" in body or "you have scored" in body:
+        return True
+    return find_visible(frame.locator(", ".join(RESET_SELS))) is not None
 
 def handle_finish(page, frame):
     log("Finish screen detected ('Submit My Assessment')")
@@ -625,7 +634,7 @@ def handle_finish(page, frame):
 
     safe_sleep(0.4)
     real_click(page, submit, "FINAL Submit")
-    if wait_until(lambda: not finish_visible(frame), timeout=8.0):
+    if wait_until(lambda: result_visible(frame) or not finish_visible(frame), timeout=8.0):
         log("Finish screen closed — quiz submitted")
         return True
     log("Finish screen still showing after Submit", "WARN")
