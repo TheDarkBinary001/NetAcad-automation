@@ -11,8 +11,8 @@ from playwright.sync_api import sync_playwright
 
 # ---------- settings ----------
 GEMINI_MODEL = "gemini-3.5-flash-lite"
-CDP_URL = "http://localhost:9222"
-MAX_QUESTIONS = 50
+CDP_URL = "http://127.0.0.1:9222"
+MAX_QUESTIONS = 120   # final exams can be long
 WAIT_TIMEOUT = 6.0
 MAX_ATTEMPTS = 3   # retries per question before aborting
 DEBUG = True
@@ -687,7 +687,8 @@ def _quiz_loop(page):
         log("No quiz frame found. Is the quiz page open and loaded?", "ERR")
         return False
 
-    if click_button(page, frame, "Reset", RESET_SELS):
+    in_view = [l.strip().lower() for l in frame.evaluate(WALK_JS)]
+    if "reset" in in_view and click_button(page, frame, "Reset", RESET_SELS):
         safe_sleep(1.0)
     else:
         dbg("No Reset button visible (fine on a fresh quiz)")
