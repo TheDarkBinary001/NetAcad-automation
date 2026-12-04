@@ -5,12 +5,8 @@ Tried to VIBE CODE something that will automate MOST of NetAcad
 How to use:
 1. Go to https://aistudio.google.com/api-keys
 2. copy api key
-3. Paste this as is in the terminal:
-```
-Start-Process "C:\Program Files\Google\Chrome\Application\chrome.exe" -ArgumentList '--remote-debugging-port=9222', '--user-data-dir="C:\chrome_debug"'Start-Process "C:\Program Files\Google\Chrome\Application\chrome.exe" -ArgumentList '--remote-debugging-port=9222', '--user-data-dir="C:\chrome_debug"'
-```
-5. 
-6. Log in to NetAcad on the Chrome window that opens up and go to the modules
+3. click on setup.bat
+6. Log in to NetAcad on the  window that opens up and go to the modules
 7. In bot.py the first couple of lines are to configure what modules you want automated
 8. Run "bot.py" and paste API key when it asks
 9. You can switch over to the Chrome window if you want, but don't have to
